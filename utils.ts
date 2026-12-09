@@ -191,3 +191,10 @@ export const compressImage = (
     reader.onerror = () => reject(new Error('Erro ao ler arquivo'));
   });
 };
+
+// Cache de sessão para documentos pesados (Base64) já carregados por matrícula
+export const hydratedDocumentsByReg = new Set<string>();
+
+export const clearHydratedOperatorDocumentsCache = () => {
+  hydratedDocumentsByReg.clear();
+};

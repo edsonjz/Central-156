@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 import { Role, Operator, CloudConfig, LinkType, WorkMode, OperatorClassification } from './types';
-import { generateSystemEmail } from './utils';
+import { generateSystemEmail, clearHydratedOperatorDocumentsCache } from './utils';
 import { INITIAL_OPERATORS } from './constants';
+import { clearAllMonthlyKpiMemoryCaches } from './services/monthlyKpiService';
+import { PdiService } from './services/pdiService';
 
 // Configuração Padrão (Usa variáveis de ambiente se disponíveis, senão fallback para desenvolvimento)
 const DEFAULT_CLOUD_CONFIG: CloudConfig = {
@@ -52,25 +54,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!supabaseClient) return;
 
-    // Verificar sessão atual
-    supabaseClient.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        fetchUserProfile(session.user);
+    const clearSessionCaches = () => {
+      clearAllMonthlyKpiMemoryCaches();
+      PdiService.clearMemoryCache();
+      clearHydratedOperatorDocumentsCache();
+    };
+
+    // Verificar sessão atual (preservando referência de user se ID não mudou)
+    supabaseClient.auth.getSession().then(({ data: { session: nextSession } }) => {
+      setSession((prev: any) => (prev?.access_token === nextSession?.access_token ? prev : nextSession));
+      const nextUser = nextSession?.user ?? null;
+      setUser(prev => (prev && nextUser && prev.id === nextUser.id && prev.email === nextUser.email ? prev : nextUser));
+      if (nextUser) {
+        fetchUserProfile(nextUser);
       } else {
         setIsLoading(false);
       }
     });
 
-    // Escutar mudanças
-    const { data: { subscription } } = supabaseClient.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        fetchUserProfile(session.user);
+    // Escutar mudanças (evitando re-render e reconexão Realtime em TOKEN_REFRESHED / foco de aba)
+    const { data: { subscription } } = supabaseClient.auth.onAuthStateChange((_event, nextSession) => {
+      setSession((prev: any) => (prev?.access_token === nextSession?.access_token ? prev : nextSession));
+      const nextUser = nextSession?.user ?? null;
+      setUser(prev => (prev && nextUser && prev.id === nextUser.id && prev.email === nextUser.email ? prev : nextUser));
+      if (nextUser) {
+        fetchUserProfile(nextUser);
       } else {
         profileFetchedForUser.current = null;
+        clearSessionCaches();
         setUserRole(null);
         setUserProfile(null);
         setIsLoading(false);
@@ -250,8 +261,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     // --- FALLBACK LOGIC ---
-    // Se falhar o login com o novo padrão, e for matrícula, tenta padrões antigos
-    if (error && !identifier.includes('@')) {
+    // Só tenta e-mails legados se o erro foi realmente credencial inexistente/inválida (400),
+    // nunca em falhas de rede, cota ou indisponibilidade do servidor
+    const isInvalidCredsError =
+      error &&
+      (Number((error as any)?.status) === 400 ||
+        String(error.message || '').toLowerCase().includes('invalid login credentials'));
+
+    if (isInvalidCredsError && !identifier.includes('@')) {
       const fallbacks = [
         `op${cleanIdentifier}@sistema156.com`, // Formato anterior
         `${cleanIdentifier}@operadores.sistema.local`, // Formato original
@@ -276,6 +293,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     if (!supabaseClient) return;
     profileFetchedForUser.current = null;
+    clearAllMonthlyKpiMemoryCaches();
+    PdiService.clearMemoryCache();
+    clearHydratedOperatorDocumentsCache();
     await supabaseClient.auth.signOut();
     setUser(null);
     setSession(null);

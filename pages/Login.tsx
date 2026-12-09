@@ -26,7 +26,18 @@ const Login: React.FC = () => {
     const { error } = await login(identifier, password);
 
     if (error) {
-      setError('Credenciais inválidas. Verifique os dados informados.');
+      const errMsg = String(error?.message || error || '').toLowerCase();
+      const errStatus = Number(error?.status || 0);
+      const isInvalidCreds =
+        errStatus === 400 ||
+        errMsg.includes('invalid login credentials') ||
+        errMsg.includes('email not confirmed');
+
+      if (isInvalidCreds) {
+        setError('Credenciais inválidas. Verifique os dados informados.');
+      } else {
+        setError('Serviço de autenticação temporariamente indisponível no Supabase (limite atingido ou falha de conexão). Tente novamente em instantes.');
+      }
       setLoading(false);
     } else {
       navigate('/', { replace: true });

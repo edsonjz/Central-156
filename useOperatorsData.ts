@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { SupabaseClient, User } from '@supabase/supabase-js';
 import { Operator, TeamGoals } from './types';
 import { INITIAL_OPERATORS, GOALS as INITIAL_GOALS } from './constants';
@@ -23,13 +23,55 @@ export const useOperatorsData = (supabase: SupabaseClient | null, user: User | n
     const [isDataLoading, setIsDataLoading] = useState(true);
     const [systemError, setSystemError] = useState<{ title: string, msg: string, fix?: string } | null>(null);
 
+    const userId = user?.id || null;
+    const userProfileRef = useRef<Operator | null>(userProfile);
+    userProfileRef.current = userProfile;
+
     const loadData = useCallback(async () => {
-        if (!supabase || !user) return;
+        if (!supabase || !userId) return;
         setIsDataLoading(true);
         setSystemError(null);
 
+        const currentProfile = userProfileRef.current;
+
         try {
-            // 1. Consulta otimizada sem a coluna pesada 'documents' (carregada sob demanda no detalhe do operador)
+            // OTIMIZAÇÃO DE EGRESS PARA OPERADOR:
+            // AuthContext.fetchUserProfile já carregou a linha completa (LIGHT_COLS) do operador logado.
+            // Reutilizamos diretamente sem baixar novamente a tabela/foto Base64 no login!
+            if (!isAdmin && currentProfile && currentProfile.registration !== 'SUPERVISOR' && currentProfile.user_id === userId) {
+                const singleOp: Operator = {
+                    ...currentProfile,
+                    registration: String(currentProfile.registration || '').trim(),
+                    kpis: Array.isArray(currentProfile.kpis) ? currentProfile.kpis : [],
+                    feedbacks: Array.isArray(currentProfile.feedbacks) ? currentProfile.feedbacks : [],
+                    documents: Array.isArray(currentProfile.documents) ? currentProfile.documents : [],
+                    active: currentProfile.active ?? true
+                };
+                setOperators(prev => {
+                    const existing = prev.find(c => String(c.registration).trim() === singleOp.registration);
+                    const merged = [{
+                        ...singleOp,
+                        photoUrl: singleOp.photoUrl !== undefined ? singleOp.photoUrl : existing?.photoUrl,
+                        documents: (singleOp.documents && singleOp.documents.length > 0)
+                            ? singleOp.documents
+                            : (existing?.documents || [])
+                    }];
+                    return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
+                });
+
+                const { data: goalsData } = await supabase
+                    .from('config')
+                    .select('value')
+                    .eq('key', 'metas')
+                    .maybeSingle();
+
+                if (goalsData?.value) {
+                    setGoals(goalsData.value);
+                }
+                return;
+            }
+
+            // 1. Consulta otimizada sem a coluna pesada 'documents' (carregada sob demanda na aba Documentos)
             let { data: opsData, error: opsError } = await supabase
                 .from('operators')
                 .select(LIGHT_COLS)
@@ -82,14 +124,14 @@ export const useOperatorsData = (supabase: SupabaseClient | null, user: User | n
                 });
             }
 
-            if ((!loadedOps || loadedOps.length === 0) && userProfile && !isAdmin) {
+            if ((!loadedOps || loadedOps.length === 0) && currentProfile && !isAdmin) {
                 loadedOps = [{
-                    ...userProfile,
-                    registration: String(userProfile.registration || '').trim(),
-                    kpis: Array.isArray(userProfile.kpis) ? userProfile.kpis : [],
-                    feedbacks: Array.isArray(userProfile.feedbacks) ? userProfile.feedbacks : [],
-                    documents: Array.isArray(userProfile.documents) ? userProfile.documents : [],
-                    active: userProfile.active ?? true
+                    ...currentProfile,
+                    registration: String(currentProfile.registration || '').trim(),
+                    kpis: Array.isArray(currentProfile.kpis) ? currentProfile.kpis : [],
+                    feedbacks: Array.isArray(currentProfile.feedbacks) ? currentProfile.feedbacks : [],
+                    documents: Array.isArray(currentProfile.documents) ? currentProfile.documents : [],
+                    active: currentProfile.active ?? true
                 }];
             }
 
@@ -155,75 +197,72 @@ export const useOperatorsData = (supabase: SupabaseClient | null, user: User | n
 
         } catch (err) {
             console.error("Falha no carregamento:", err);
-            setOperators(current => current.length > 0 ? current : (userProfile && !isAdmin ? [userProfile] : INITIAL_OPERATORS));
+            setOperators(current => current.length > 0 ? current : (currentProfile && !isAdmin ? [currentProfile] : INITIAL_OPERATORS));
         } finally {
             setIsDataLoading(false);
         }
-    }, [supabase, user, userProfile, isAdmin]);
+    }, [supabase, userId, isAdmin]);
 
     useEffect(() => {
+        if (!supabase || !userId) return;
+
         loadData();
 
         let channel: any;
-        if (supabase && user) {
-            // OTIMIZAÇÃO: Handlers específicos para cada tipo de evento
-            // Isso reduz a carga no servidor Supabase, pois não precisa processar evento genérico '*'
+        const handleInsertOrUpdate = (payload: any) => {
+            const newRecord = payload.new;
+            if (!newRecord) return;
+            const cleanReg = String(newRecord.registration || '').trim();
 
-            const handleInsertOrUpdate = (payload: any) => {
-                const newRecord = payload.new;
-                if (!newRecord) return;
-                const cleanReg = String(newRecord.registration || '').trim();
+            setOperators(prev => {
+                const exists = prev.some(op => String(op.registration).trim() === cleanReg);
+                const existingOp = prev.find(op => String(op.registration).trim() === cleanReg);
 
-                setOperators(prev => {
-                    const exists = prev.some(op => String(op.registration).trim() === cleanReg);
-                    const existingOp = prev.find(op => String(op.registration).trim() === cleanReg);
+                // Preservar documentos, foto, KPIs e feedbacks locais se o payload do Realtime vier parcial/TOAST omitido
+                const sanitizedOp = {
+                    ...existingOp,
+                    ...newRecord,
+                    registration: cleanReg,
+                    photoUrl: newRecord.photoUrl || existingOp?.photoUrl,
+                    kpis: (Array.isArray(newRecord.kpis) && newRecord.kpis.length > 0) ? newRecord.kpis : (existingOp?.kpis || []),
+                    feedbacks: (Array.isArray(newRecord.feedbacks) && newRecord.feedbacks.length > 0) ? newRecord.feedbacks : (existingOp?.feedbacks || []),
+                    documents: (Array.isArray(newRecord.documents) && newRecord.documents.length > 0) ? newRecord.documents : (existingOp?.documents || []),
+                    active: newRecord.active ?? existingOp?.active ?? true
+                };
 
-                    // Preservar documentos, foto, KPIs e feedbacks locais se o payload do Realtime vier parcial/TOAST omitido
-                    const sanitizedOp = {
-                        ...existingOp,
-                        ...newRecord,
-                        registration: cleanReg,
-                        photoUrl: newRecord.photoUrl || existingOp?.photoUrl,
-                        kpis: (Array.isArray(newRecord.kpis) && newRecord.kpis.length > 0) ? newRecord.kpis : (existingOp?.kpis || []),
-                        feedbacks: (Array.isArray(newRecord.feedbacks) && newRecord.feedbacks.length > 0) ? newRecord.feedbacks : (existingOp?.feedbacks || []),
-                        documents: (Array.isArray(newRecord.documents) && newRecord.documents.length > 0) ? newRecord.documents : (existingOp?.documents || []),
-                        active: newRecord.active ?? existingOp?.active ?? true
-                    };
-
-                    if (exists) {
-                        return prev.map(op => String(op.registration).trim() === cleanReg ? sanitizedOp : op);
-                    } else {
-                        return [...prev, sanitizedOp].sort((a, b) => a.name.localeCompare(b.name));
-                    }
-                });
-            };
-
-            const handleDelete = (payload: any) => {
-                if (payload.old) {
-                    const cleanReg = String(payload.old.registration || '').trim();
-                    setOperators(prev => prev.filter(op => String(op.registration).trim() !== cleanReg));
+                if (exists) {
+                    return prev.map(op => String(op.registration).trim() === cleanReg ? sanitizedOp : op);
+                } else if (isAdmin) {
+                    return [...prev, sanitizedOp].sort((a, b) => a.name.localeCompare(b.name));
                 }
-            };
+                return prev;
+            });
+        };
 
-            channel = supabase
-                .channel('operators-changes')
-                // OTIMIZAÇÃO: Eventos específicos em vez de '*' genérico
-                // Reduz processamento no servidor e melhora performance
-                .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'operators' }, handleInsertOrUpdate)
-                .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'operators' }, handleInsertOrUpdate)
-                .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'operators' }, handleDelete)
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'monthly_kpis' }, (payload: any) => {
-                    const rec = payload?.new || payload?.old;
-                    invalidateMonthlyCache(rec?.ano, rec?.mes, rec?.operador_chave);
-                })
-                .subscribe();
-        }
+        const handleDelete = (payload: any) => {
+            if (payload.old) {
+                const cleanReg = String(payload.old.registration || '').trim();
+                setOperators(prev => prev.filter(op => String(op.registration).trim() !== cleanReg));
+            }
+        };
 
-        // OTIMIZAÇÃO: Fallback polling estendido para 60 minutos
-        // Apenas para edge cases onde Realtime pode falhar silenciosamente
+        const opFilter = !isAdmin ? `user_id=eq.${userId}` : undefined;
+
+        channel = supabase
+            .channel(`operators-changes-${isAdmin ? 'admin' : userId}`)
+            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'operators', ...(opFilter ? { filter: opFilter } : {}) }, handleInsertOrUpdate)
+            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'operators', ...(opFilter ? { filter: opFilter } : {}) }, handleInsertOrUpdate)
+            .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'operators' }, handleDelete)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'monthly_kpis' }, (payload: any) => {
+                const rec = payload?.new || payload?.old;
+                // Debounced (350ms): evita rajada de 150 consultas simultâneas durante importação em lote via Excel
+                invalidateMonthlyCache(rec?.ano, rec?.mes, rec?.operador_chave, { debounced: true });
+            })
+            .subscribe();
+
+        // Fallback polling de segurança (60min): SÓ executa se a aba estiver visível E o WebSocket Realtime não estiver conectado
         const intervalId = setInterval(() => {
-            if (document.visibilityState === 'visible' && supabase) {
-                console.log('[useOperatorsData] Fallback polling triggered (60min)');
+            if (document.visibilityState === 'visible' && supabase && channel?.state !== 'joined') {
                 supabase.from('operators')
                     .select(ULTRA_LIGHT_COLS)
                     .order('name')
@@ -254,13 +293,13 @@ export const useOperatorsData = (supabase: SupabaseClient | null, user: User | n
                         }
                     });
             }
-        }, 3600000); // 60 minutes (was 30 minutes)
+        }, 3600000);
 
         return () => {
             if (channel) supabase?.removeChannel(channel);
             clearInterval(intervalId);
         };
-    }, [supabase, user, loadData]);
+    }, [supabase, userId, isAdmin, loadData]);
 
     const handleUpdateGoals = async (newGoals: TeamGoals) => {
         setGoals(newGoals);

@@ -17,6 +17,9 @@ import {
 } from '../types/pdi';
 
 const STORAGE_KEY = 'central156_pdis';
+const PDI_CACHE_TTL_MS = 120000; // 2 minutos em memória para evitar re-consultas de 6 tabelas ao trocar de aba
+let allPdisMemoryCache: { data: PDI[]; expiresAt: number } | null = null;
+const operatorPdisMemoryCache = new Map<string, { data: { active: PDI | null; history: PDI[] }; expiresAt: number }>();
 
 // Gera ID único compatível
 const generateId = () => {
@@ -109,8 +112,17 @@ export const calculatePdiOverallProgress = (pdi: PDI): number => {
 };
 
 export class PdiService {
+  static clearMemoryCache() {
+    allPdisMemoryCache = null;
+    operatorPdisMemoryCache.clear();
+  }
+
   // Lista todos os PDIs (com fallback se o Supabase não tiver tabela criada)
-  static async getAllPdis(supabase: SupabaseClient | null): Promise<PDI[]> {
+  static async getAllPdis(supabase: SupabaseClient | null, forceRefresh = false): Promise<PDI[]> {
+    if (!forceRefresh && allPdisMemoryCache && Date.now() < allPdisMemoryCache.expiresAt) {
+      return allPdisMemoryCache.data;
+    }
+
     let cloudPdis: PDI[] | null = null;
 
     if (supabase) {
@@ -147,9 +159,12 @@ export class PdiService {
       }
     }
 
-    if (cloudPdis && cloudPdis.length > 0) {
-      // Sincroniza cópia em cache local
-      saveToStorage(cloudPdis);
+    if (cloudPdis) {
+      allPdisMemoryCache = { data: cloudPdis, expiresAt: Date.now() + PDI_CACHE_TTL_MS };
+      if (cloudPdis.length > 0) {
+        // Sincroniza cópia em cache local
+        saveToStorage(cloudPdis);
+      }
       return cloudPdis;
     }
 
@@ -160,10 +175,20 @@ export class PdiService {
   // Busca PDIs de um operador específico (ativo e anteriores)
   // OTIMIZAÇÃO CRÍTICA: Consulta filtrada diretamente por matrícula no Supabase
   // Evita transferir todos os PDIs de toda a central na sessão do operador, economizando até 98% de dados
-  static async getPdisByOperator(supabase: SupabaseClient | null, registration: string): Promise<{
+  static async getPdisByOperator(
+    supabase: SupabaseClient | null,
+    registration: string,
+    forceRefresh = false
+  ): Promise<{
     active: PDI | null;
     history: PDI[];
   }> {
+    const cleanReg = String(registration || '').trim();
+    const cached = operatorPdisMemoryCache.get(cleanReg);
+    if (!forceRefresh && cached && Date.now() < cached.expiresAt) {
+      return cached.data;
+    }
+
     let operatorPdis: PDI[] | null = null;
 
     if (supabase) {
@@ -207,8 +232,10 @@ export class PdiService {
 
     const active = operatorPdis.find(p => p.status !== 'Concluído' && p.status !== 'Cancelado') || null;
     const history = operatorPdis.filter(p => p.id !== active?.id);
+    const result = { active, history };
+    operatorPdisMemoryCache.set(cleanReg, { data: result, expiresAt: Date.now() + PDI_CACHE_TTL_MS });
 
-    return { active, history };
+    return result;
   }
 
   // Cria ou Atualiza um PDI completo
@@ -285,6 +312,7 @@ export class PdiService {
       list.unshift(pdi);
     }
     saveToStorage(list);
+    this.clearMemoryCache();
 
     return pdi;
   }
@@ -343,6 +371,7 @@ export class PdiService {
     }
 
     saveToStorage(list);
+    this.clearMemoryCache();
     return pdi;
   }
 
@@ -390,6 +419,7 @@ export class PdiService {
       }
     }
 
+    this.clearMemoryCache();
     return pdi;
   }
 
@@ -424,6 +454,7 @@ export class PdiService {
       }
     }
 
+    this.clearMemoryCache();
     return newRecognition;
   }
 
@@ -467,6 +498,7 @@ export class PdiService {
       }
     }
 
+    this.clearMemoryCache();
     return pdi;
   }
 
@@ -475,6 +507,7 @@ export class PdiService {
     let list = loadFromStorage();
     list = list.filter(p => p.id !== pdiId);
     saveToStorage(list);
+    this.clearMemoryCache();
 
     if (supabase) {
       try {

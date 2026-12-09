@@ -37,9 +37,13 @@ const SEMAPHORE_STORAGE_KEY = 'central156_semaphore_goals_v1';
 
 // Cache em memória para evitar chamadas repetidas ao alternar abas de meses já carregados
 const monthMemoryCache = new Map<string, MonthlyKpiRecord[]>();
+const operatorMonthMemoryCache = new Map<string, MonthlyKpiRecord[]>();
 const yearMemoryCache = new Map<number, MonthlyKpiRecord[]>();
+const operatorYearMemoryCache = new Map<number, MonthlyKpiRecord[]>();
 const operatorHistoryMemoryCache = new Map<string, MonthlyKpiRecord[]>();
 let tableExistsState: 'unknown' | 'exists' | 'missing' = 'unknown';
+let semaphoreSyncedInSession = false;
+let realtimeInvalidateTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const getCompetenciaKey = (ano: number, mes: number): string =>
   `${ano}-${String(mes).padStart(2, '0')}`;
@@ -53,25 +57,67 @@ export const notifyMonthlyKpisUpdated = (detail?: { ano?: number; mes?: number; 
   }
 };
 
-export const invalidateMonthlyCache = (ano?: number, mes?: number, operadorChave?: string) => {
+export const clearAllMonthlyKpiMemoryCaches = () => {
+  monthMemoryCache.clear();
+  operatorMonthMemoryCache.clear();
+  yearMemoryCache.clear();
+  operatorYearMemoryCache.clear();
+  operatorHistoryMemoryCache.clear();
+  semaphoreSyncedInSession = false;
+  if (realtimeInvalidateTimer) {
+    clearTimeout(realtimeInvalidateTimer);
+    realtimeInvalidateTimer = null;
+  }
+};
+
+export const invalidateMonthlyCache = (
+  ano?: number,
+  mes?: number,
+  operadorChave?: string,
+  options?: { debounced?: boolean }
+) => {
   if (ano && mes) {
-    monthMemoryCache.delete(getCompetenciaKey(ano, mes));
+    const compKey = getCompetenciaKey(ano, mes);
+    monthMemoryCache.delete(compKey);
+    operatorMonthMemoryCache.delete(compKey);
     yearMemoryCache.delete(ano);
+    operatorYearMemoryCache.delete(ano);
   } else if (ano) {
     yearMemoryCache.delete(ano);
+    operatorYearMemoryCache.delete(ano);
     for (const k of monthMemoryCache.keys()) {
       if (k.startsWith(`${ano}-`)) monthMemoryCache.delete(k);
     }
+    for (const k of operatorMonthMemoryCache.keys()) {
+      if (k.startsWith(`${ano}-`)) operatorMonthMemoryCache.delete(k);
+    }
   } else {
     monthMemoryCache.clear();
+    operatorMonthMemoryCache.clear();
     yearMemoryCache.clear();
+    operatorYearMemoryCache.clear();
   }
   if (operadorChave) {
-    operatorHistoryMemoryCache.delete(operadorChave);
+    for (const k of Array.from(operatorHistoryMemoryCache.keys())) {
+      if (k === operadorChave || k.startsWith(`${operadorChave}::`)) {
+        operatorHistoryMemoryCache.delete(k);
+      }
+    }
   } else {
     operatorHistoryMemoryCache.clear();
   }
-  notifyMonthlyKpisUpdated({ ano, mes, operadorChave });
+
+  if (options?.debounced) {
+    if (realtimeInvalidateTimer) {
+      clearTimeout(realtimeInvalidateTimer);
+    }
+    realtimeInvalidateTimer = setTimeout(() => {
+      realtimeInvalidateTimer = null;
+      notifyMonthlyKpisUpdated({ ano, mes, operadorChave });
+    }, 350);
+  } else {
+    notifyMonthlyKpisUpdated({ ano, mes, operadorChave });
+  }
 };
 
 // Dicionário canônico para unificar variações de escrita, logins (ex: Benjamin.Lisboa) e matrículas
@@ -300,7 +346,8 @@ export const syncSemaphoreGoalsFromCloud = async (
   supabase: SupabaseClient | null
 ): Promise<MonthlySemaphoreGoals> => {
   const local = loadSemaphoreGoals();
-  if (!supabase) return local;
+  if (!supabase || semaphoreSyncedInSession) return local;
+  semaphoreSyncedInSession = true;
   try {
     const { data, error } = await supabase
       .from('config')
@@ -451,10 +498,11 @@ export const fetchMonthKpis = async (
 }> => {
   const key = getCompetenciaKey(ano, mes);
   const isAdminUser = Boolean(options?.isAdmin);
+  const targetMonthCache = isAdminUser ? monthMemoryCache : operatorMonthMemoryCache;
 
-  if (!options?.forceRefresh && isAdminUser && monthMemoryCache.has(key)) {
+  if (!options?.forceRefresh && targetMonthCache.has(key)) {
     return {
-      data: monthMemoryCache.get(key)!,
+      data: targetMonthCache.get(key)!,
       error: null,
       usingFallbackTable: tableExistsState === 'missing'
     };
@@ -512,6 +560,8 @@ export const fetchMonthKpis = async (
       const records = data as MonthlyKpiRecord[];
       if (isAdminUser) {
         saveLocalMonthCache(ano, mes, records);
+      } else {
+        operatorMonthMemoryCache.set(key, records);
       }
       return { data: records, error: null, usingFallbackTable: false };
     }
@@ -923,9 +973,10 @@ export const fetchYearKpis = async (
   options?: { forceRefresh?: boolean; isAdmin?: boolean }
 ): Promise<{ data: MonthlyKpiRecord[]; error: string | null }> => {
   const isAdminUser = Boolean(options?.isAdmin);
+  const targetYearCache = isAdminUser ? yearMemoryCache : operatorYearMemoryCache;
 
-  if (!options?.forceRefresh && isAdminUser && yearMemoryCache.has(ano)) {
-    return { data: yearMemoryCache.get(ano)!, error: null };
+  if (!options?.forceRefresh && targetYearCache.has(ano)) {
+    return { data: targetYearCache.get(ano)!, error: null };
   }
 
   const byMonth = new Map<number, MonthlyKpiRecord[]>();
@@ -990,6 +1041,8 @@ export const fetchYearKpis = async (
 
   if (isAdminUser) {
     yearMemoryCache.set(ano, allRecords);
+  } else {
+    operatorYearMemoryCache.set(ano, allRecords);
   }
   return { data: allRecords, error: null };
 };

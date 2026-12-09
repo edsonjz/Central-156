@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import { Operator, Role, KPI, Feedback, TeamGoals, OperatorClassification } from '../types';
 import { MonthlyKpiRecord } from '../types/monthlyKpi';
-import { calculateAverageKPIs, getStatusColor, formatDecimal, generateSystemEmail, getLatestKPIsPerMonth, compressImage } from '../utils';
+import { calculateAverageKPIs, getStatusColor, formatDecimal, generateSystemEmail, getLatestKPIsPerMonth, compressImage, hydratedDocumentsByReg } from '../utils';
 import { useAuth } from '../AuthContext';
 import { MONTHS } from '../constants';
 import {
@@ -47,13 +47,14 @@ import {
 interface OperatorDetailProps {
   operators: Operator[];
   onUpdate: (ops: Operator[] | ((prev: Operator[]) => Operator[])) => void;
+  onHydrateOperators?: React.Dispatch<React.SetStateAction<Operator[]>>;
   onSaveOperator: (op: Operator) => void;
   userRole: Role;
   goals: TeamGoals;
   isDataLoading?: boolean;
 }
 
-const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, onSaveOperator, userRole, goals, isDataLoading }) => {
+const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, onHydrateOperators, onSaveOperator, userRole, goals, isDataLoading }) => {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -90,6 +91,7 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
   // Estado para rascunho de respostas de feedback (Key: FeedbackID, Value: Text)
   const [replyDrafts, setReplyDrafts] = useState<{ [key: string]: string }>({});
   const [documentsLoadedForReg, setDocumentsLoadedForReg] = useState<string | null>(null);
+  const docsConfirmedRegsRef = useRef<Set<string>>(new Set());
   const [monthlyHistory, setMonthlyHistory] = useState<MonthlyKpiRecord[]>([]);
   const [kpiRefreshTick, setKpiRefreshTick] = useState(0);
 
@@ -151,19 +153,28 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
     };
   }, [supabase, operator?.name, operator?.registration, kpiRefreshTick]);
 
-  // Carrega documentos sob demanda (lazy load) quando o perfil do operador é aberto
+  // Carrega a coluna pesada 'documents' (Base64) APENAS sob demanda quando a aba Documentos é aberta,
+  // hidratando apenas o estado local (sem disparar UPSERT de volta ao Supabase!)
   React.useEffect(() => {
-    if (!supabase || !targetRegistration || documentsLoadedForReg === targetRegistration) return;
+    if (!supabase || !targetRegistration || activeTab !== 'documents') return;
+    if (hydratedDocumentsByReg.has(targetRegistration) || documentsLoadedForReg === targetRegistration) return;
+
+    hydratedDocumentsByReg.add(targetRegistration);
     setDocumentsLoadedForReg(targetRegistration);
 
     supabase
       .from('operators')
-      .select('registration, documents, kpis, feedbacks, photoUrl, user_id')
+      .select('registration, documents, user_id')
       .eq('registration', targetRegistration)
       .maybeSingle()
-      .then(({ data }) => {
-        if (data) {
-          onUpdate(prev => {
+      .then(({ data, error }) => {
+        if (error) {
+          hydratedDocumentsByReg.delete(targetRegistration);
+          return;
+        }
+        docsConfirmedRegsRef.current.add(targetRegistration);
+        if (data && onHydrateOperators) {
+          onHydrateOperators(prev => {
             const exists = prev.some(o => String(o.registration).trim() === targetRegistration);
             if (!exists) return prev;
             return prev.map(o => {
@@ -171,16 +182,13 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
               return {
                 ...o,
                 user_id: data.user_id || o.user_id,
-                photoUrl: data.photoUrl || o.photoUrl,
-                kpis: Array.isArray(data.kpis) && data.kpis.length > 0 ? data.kpis : (o.kpis || []),
-                feedbacks: Array.isArray(data.feedbacks) && data.feedbacks.length > 0 ? data.feedbacks : (o.feedbacks || []),
                 documents: Array.isArray(data.documents) ? data.documents : (o.documents || [])
               };
             });
           });
         }
       });
-  }, [supabase, targetRegistration, documentsLoadedForReg]);
+  }, [supabase, targetRegistration, activeTab, documentsLoadedForReg, onHydrateOperators]);
 
   // Efeito para marcar feedbacks como lidos quando o supervisor visualiza a aba
   React.useEffect(() => {
@@ -603,7 +611,7 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
     }
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const newDoc = {
         id: Math.random().toString(),
         name: file.name,
@@ -612,7 +620,19 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
         date: new Date().toLocaleDateString('pt-BR')
       };
       if (operator) {
-        onSaveOperator({ ...operator, documents: [...(operator.documents || []), newDoc] });
+        let baseDocs = operator.documents || [];
+        if (supabase && targetRegistration && baseDocs.length === 0 && !docsConfirmedRegsRef.current.has(targetRegistration)) {
+          const { data: fresh } = await supabase
+            .from('operators')
+            .select('documents')
+            .eq('registration', targetRegistration)
+            .maybeSingle();
+          if (Array.isArray(fresh?.documents)) {
+            baseDocs = fresh.documents;
+          }
+          docsConfirmedRegsRef.current.add(targetRegistration);
+        }
+        onSaveOperator({ ...operator, documents: [...baseDocs, newDoc] });
       }
     };
     reader.readAsDataURL(file);

@@ -540,7 +540,7 @@ const AppContent: React.FC = () => {
             {isAdmin && (
               <>
                 <Route path="/operators" element={<OperatorsList operators={operators} onUpdate={handleUpdateOperators} onSaveOperator={handleSaveOperator} userRole={userRole!} />} />
-                <Route path="/operator/:id" element={<OperatorDetail operators={operators} onUpdate={handleUpdateOperators} onSaveOperator={handleSaveOperator} userRole={userRole!} goals={goals} isDataLoading={isDataLoading} />} />
+                <Route path="/operator/:id" element={<OperatorDetail operators={operators} onUpdate={handleUpdateOperators} onHydrateOperators={setOperators} onSaveOperator={handleSaveOperator} userRole={userRole!} goals={goals} isDataLoading={isDataLoading} />} />
                 <Route path="/indicators" element={<Indicators operators={operators} goals={goals} userRole={userRole!} onSaveOperator={handleSaveOperator} onUpdate={handleUpdateOperators} />} />
                 <Route path="/pending" element={<PendingIndicators operators={operators} onUpdate={handleUpdateOperators} userRole={userRole!} />} />
                 <Route
@@ -570,7 +570,7 @@ const AppContent: React.FC = () => {
             {!isAdmin && (
               <>
                 <Route path="/my-pdi" element={<MyPdi operators={operators} />} />
-                <Route path="/my-profile" element={<OperatorDetail operators={operators} onUpdate={handleUpdateOperators} onSaveOperator={handleSaveOperator} userRole={userRole!} goals={goals} isDataLoading={isDataLoading} />} />
+                <Route path="/my-profile" element={<OperatorDetail operators={operators} onUpdate={handleUpdateOperators} onHydrateOperators={setOperators} onSaveOperator={handleSaveOperator} userRole={userRole!} goals={goals} isDataLoading={isDataLoading} />} />
                 <Route path="/operator/:id" element={<Navigate to="/my-profile" replace />} />
               </>
             )}
