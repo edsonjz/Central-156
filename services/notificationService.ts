@@ -13,11 +13,13 @@ const getStorageNotifications = (): PDINotification[] => {
   }
 };
 
-const saveStorageNotifications = (notifs: PDINotification[]) => {
+const saveStorageNotifications = (notifs: PDINotification[], notify = true) => {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(notifs.slice(0, 100))); // Guarda até 100 notificações
-    // Dispara evento customizado para reatividade imediata no navegador
-    window.dispatchEvent(new CustomEvent('pdi_notifications_updated'));
+    // Dispara evento customizado apenas em operações de escrita (nunca na leitura, evitando loop infinito)
+    if (notify) {
+      window.dispatchEvent(new CustomEvent('pdi_notifications_updated'));
+    }
   } catch (e) {
     console.error('Erro ao salvar notificações no localStorage:', e);
   }
@@ -38,7 +40,7 @@ export class NotificationService {
       try {
         let query = supabase
           .from('pdi_notifications')
-          .select('*')
+          .select('id, pdi_id, recipient_role, recipient_registration, sender_name, sender_role, title, message, type, action_url, read, created_at')
           .order('created_at', { ascending: false })
           .limit(50);
 
@@ -59,7 +61,8 @@ export class NotificationService {
           list = Array.from(serverMap.values()).sort(
             (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
           );
-          saveStorageNotifications(list);
+          // notify = false: CRÍTICO para não disparar 'pdi_notifications_updated' na leitura (evita loop infinito)
+          saveStorageNotifications(list, false);
         }
       } catch (err) {
         // Tabela ainda não existe no Supabase ou offline; usa localStorage

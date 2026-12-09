@@ -225,7 +225,7 @@ export const useOperatorsData = (supabase: SupabaseClient | null, user: User | n
             if (document.visibilityState === 'visible' && supabase) {
                 console.log('[useOperatorsData] Fallback polling triggered (60min)');
                 supabase.from('operators')
-                    .select('user_id, registration, name, admissionDate, role, linkType, costCenter, classification, workMode, birthDate, photoUrl, active, kpis, feedbacks')
+                    .select(ULTRA_LIGHT_COLS)
                     .order('name')
                     .then(({ data }) => {
                         if (data) {

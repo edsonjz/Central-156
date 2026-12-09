@@ -183,7 +183,7 @@ const Dashboard: React.FC<{ operators: Operator[]; goals: TeamGoals }> = ({ oper
     return () => {
       cancelled = true;
     };
-  }, [supabase, isAdmin, selectedYear, selectedMonth, operators, refreshTick]);
+  }, [supabase, isAdmin, selectedYear, selectedMonth, refreshTick]);
 
   // Carrega o histórico real de todos os meses do ano selecionado (reflete Excel/edições manuais)
   useEffect(() => {
@@ -199,7 +199,7 @@ const Dashboard: React.FC<{ operators: Operator[]; goals: TeamGoals }> = ({ oper
     return () => {
       cancelled = true;
     };
-  }, [supabase, isAdmin, selectedYear, operators, refreshTick]);
+  }, [supabase, isAdmin, selectedYear, refreshTick]);
 
   // Mapa de operadores cadastrados na Equipe (por matrícula e por chave canônica)
   const operatorLookup = useMemo(() => {

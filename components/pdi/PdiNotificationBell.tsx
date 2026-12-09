@@ -31,13 +31,18 @@ export const PdiNotificationBell: React.FC<PdiNotificationBellProps> = ({
   const [notifications, setNotifications] = useState<PDINotification[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const isFetchingRef = useRef(false);
 
   const loadNotifications = useCallback(async () => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
     try {
       const data = await NotificationService.getNotifications(supabase, userRole, operatorRegistration);
       setNotifications(data);
     } catch (e) {
       console.error('Erro ao buscar notificações:', e);
+    } finally {
+      isFetchingRef.current = false;
     }
   }, [supabase, userRole, operatorRegistration]);
 
@@ -49,7 +54,12 @@ export const PdiNotificationBell: React.FC<PdiNotificationBellProps> = ({
     };
 
     window.addEventListener('pdi_notifications_updated', handleUpdate);
-    const interval = setInterval(loadNotifications, 15000); // Polling suave a cada 15s
+    // Polling econômico a cada 5 minutos e apenas quando a aba estiver visível
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadNotifications();
+      }
+    }, 300000);
 
     return () => {
       window.removeEventListener('pdi_notifications_updated', handleUpdate);
@@ -139,7 +149,11 @@ export const PdiNotificationBell: React.FC<PdiNotificationBellProps> = ({
       {/* Botão Sino com Badge */}
       <button
         type="button"
-        onClick={() => setIsOpen(!isOpen)}
+        onClick={() => {
+          const next = !isOpen;
+          setIsOpen(next);
+          if (next) loadNotifications();
+        }}
         className="relative p-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-all duration-200 focus:outline-none"
         title="Alertas & Notificações de PDI"
       >
