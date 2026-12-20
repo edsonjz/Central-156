@@ -198,3 +198,15 @@ export const hydratedDocumentsByReg = new Set<string>();
 export const clearHydratedOperatorDocumentsCache = () => {
   hydratedDocumentsByReg.clear();
 };
+
+// Projeção explícita e cache em memória de sessão para Avaliações de Desempenho (elimina SELECT * e re-fetches entre abas)
+export const EVALUATION_SELECT_COLS =
+  'id, operator_registration, evaluator_id, evaluator_name, evaluation_type, period, assiduidade, qualidade_atendimento, procedimentos, conhecimento_tecnico, produtividade, organizacao, comportamento, trabalho_equipe, adaptabilidade, autonomia, nota_tma, nota_nps, nota_monitoria, comentario_assiduidade, comentario_qualidade, comentario_procedimentos, comentario_conhecimento, comentario_produtividade, comentario_organizacao, comentario_comportamento, comentario_equipe, comentario_adaptabilidade, comentario_autonomia, pontos_fortes, pontos_melhoria, plano_desenvolvimento, created_at, updated_at';
+
+export const evaluationsByOperatorCache = new Map<string, { data: any[]; expiresAt: number }>();
+export const evaluationsByRangeCache = new Map<string, { data: any[]; expiresAt: number }>();
+
+export const clearEvaluationsMemoryCache = () => {
+  evaluationsByOperatorCache.clear();
+  evaluationsByRangeCache.clear();
+};

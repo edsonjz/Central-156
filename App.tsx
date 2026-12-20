@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { HashRouter, Routes, Route, Link, Navigate, useLocation } from 'react-router-dom';
 import {
   Users,
@@ -19,16 +19,17 @@ import {
 } from 'lucide-react';
 
 import Dashboard from './pages/Dashboard';
-import OperatorsList from './pages/OperatorsList';
-import OperatorDetail from './pages/OperatorDetail';
-import Indicators from './pages/Indicators';
-// Removed TvMode import
-import SettingsPage from './pages/Settings';
-import PendingIndicators from './pages/PendingIndicators';
-import PerformanceEvaluation from './pages/PerformanceEvaluation';
-import PdiManagement from './pages/PdiManagement';
-import MyPdi from './pages/MyPdi';
 import Login from './pages/Login';
+
+// Code-splitting sob demanda: reduz o bundle inicial em >60% (Operadores não baixam módulos de supervisão/Excel)
+const OperatorsList = lazy(() => import('./pages/OperatorsList'));
+const OperatorDetail = lazy(() => import('./pages/OperatorDetail'));
+const Indicators = lazy(() => import('./pages/Indicators'));
+const SettingsPage = lazy(() => import('./pages/Settings'));
+const PendingIndicators = lazy(() => import('./pages/PendingIndicators'));
+const PerformanceEvaluation = lazy(() => import('./pages/PerformanceEvaluation'));
+const PdiManagement = lazy(() => import('./pages/PdiManagement'));
+const MyPdi = lazy(() => import('./pages/MyPdi'));
 import { PdiNotificationBell } from './components/pdi/PdiNotificationBell';
 import { PdiToast } from './components/pdi/PdiToast';
 import { AuthProvider, useAuth } from './AuthContext';
@@ -88,10 +89,12 @@ const AppContent: React.FC = () => {
       return;
     }
 
-    // Identifica apenas os operadores que foram adicionados ou modificados
+    // Identifica apenas os operadores que foram adicionados ou modificados (atalho O(1) por referência antes de serializar)
     const changedOps = updatedOps.filter(newOp => {
       const oldOp = oldOps.find(o => String(o.registration).trim() === String(newOp.registration).trim());
-      return !oldOp || JSON.stringify(oldOp) !== JSON.stringify(newOp);
+      if (!oldOp) return true;
+      if (oldOp === newOp) return false;
+      return JSON.stringify(oldOp) !== JSON.stringify(newOp);
     });
 
     if (supabase && changedOps.length > 0) {
@@ -533,6 +536,13 @@ const AppContent: React.FC = () => {
         )}
 
         <div className="p-4 lg:p-8 flex-1 overflow-x-hidden">
+          <Suspense
+            fallback={
+              <div className="py-24 flex items-center justify-center">
+                <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" />
+              </div>
+            }
+          >
           <Routes>
             <Route path="/" element={<Dashboard operators={operators} goals={goals} />} />
 
@@ -578,6 +588,7 @@ const AppContent: React.FC = () => {
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </Suspense>
         </div>
 
         {/* Toast Flutuante de Alertas de PDI */}

@@ -125,8 +125,7 @@ const MyPdi: React.FC<MyPdiProps> = ({ operators }) => {
     if (!activePdi) return;
     const fb = activePdi.feedbacks.find(f => f.id === feedbackId);
     if (fb) {
-      fb.comentario_operador = feedbackReply;
-      await PdiService.savePdi(supabase, activePdi);
+      await PdiService.replyToFeedback(supabase, activePdi.id, feedbackId, feedbackReply);
 
       // Dispara alerta para o Supervisor
       try {

@@ -69,7 +69,7 @@ export const OperatorHistoryDrawer: React.FC<OperatorHistoryDrawerProps> = ({
     setIsLoading(true);
     setError(null);
 
-    fetchOperatorMonthlyHistory(supabase, operadorChave).then(({ data, error: err }) => {
+    fetchOperatorMonthlyHistory(supabase, operadorChave, matricula).then(({ data, error: err }) => {
       if (cancelled) return;
       setHistory(data || []);
       setError(err);
@@ -79,7 +79,7 @@ export const OperatorHistoryDrawer: React.FC<OperatorHistoryDrawerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, operadorChave, supabase]);
+  }, [isOpen, operadorChave, matricula, supabase]);
 
   const summary = useMemo(() => {
     if (history.length === 0) {

@@ -43,6 +43,12 @@ import {
   resolveCanonicalOperator,
   MONTHLY_KPIS_UPDATED_EVENT
 } from '../services/monthlyKpiService';
+import {
+  uploadOptimizedAvatar,
+  uploadOptimizedDocument,
+  resolveDocumentDownloadUrl,
+  removeStorageDocumentIfApplicable
+} from '../services/storageService';
 
 interface OperatorDetailProps {
   operators: Operator[];
@@ -279,25 +285,17 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !operator) return;
 
     try {
-      // OTIMIZAÇÃO CRÍTICA: Comprime avatar para max 256x256 WebP/JPEG qualidade 0.82
-      // Reduz fotos de ~5MB para ~20KB, economizando 99.6% de tráfego no Supabase
-      const compressedPhoto = await compressImage(file, 256, 256, 0.82);
-      if (operator) {
-        onSaveOperator({ ...operator, photoUrl: compressedPhoto });
-      }
+      // OTIMIZAÇÃO MÁXIMA: Comprime avatar para 160x160 WebP (~6-10 KB) e armazena no Supabase Storage
+      // com Cache-Control de 1 ano (com fallback transparente para Base64 comprimido se bucket ausente)
+      const optimizedPhotoUrl = await uploadOptimizedAvatar(supabase, operator.registration, file);
+      onSaveOperator({ ...operator, photoUrl: optimizedPhotoUrl });
     } catch (err) {
-      console.warn('Falha na compressão da foto, usando fallback padrão:', err);
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const base64Photo = event.target?.result as string;
-        if (operator) {
-          onSaveOperator({ ...operator, photoUrl: base64Photo });
-        }
-      };
-      reader.readAsDataURL(file);
+      console.warn('Falha na otimização da foto, usando fallback comprimido:', err);
+      const compressedPhoto = await compressImage(file, 160, 160, 0.78);
+      onSaveOperator({ ...operator, photoUrl: compressedPhoto });
     } finally {
       if (photoInputRef.current) photoInputRef.current.value = '';
     }
@@ -597,9 +595,9 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
 
   // --- DOCUMENTS LOGIC ---
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !operator) return;
 
     // VALIDAÇÃO DE SEGURANÇA E OTIMIZAÇÃO DE DADOS (Limite seguro de 2.5 MB por documento)
     const MAX_FILE_SIZE_BYTES = 2.5 * 1024 * 1024; // 2.5 MB
@@ -610,38 +608,65 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = async (event) => {
+    try {
+      const { url: storedUrl, type: storedType } = await uploadOptimizedDocument(
+        supabase,
+        operator.registration,
+        file
+      );
+
       const newDoc = {
         id: Math.random().toString(),
         name: file.name,
-        type: file.name.split('.').pop()?.toUpperCase() || 'PDF',
-        url: event.target?.result as string,
+        type: storedType,
+        url: storedUrl,
         date: new Date().toLocaleDateString('pt-BR')
       };
-      if (operator) {
-        let baseDocs = operator.documents || [];
-        if (supabase && targetRegistration && baseDocs.length === 0 && !docsConfirmedRegsRef.current.has(targetRegistration)) {
-          const { data: fresh } = await supabase
-            .from('operators')
-            .select('documents')
-            .eq('registration', targetRegistration)
-            .maybeSingle();
-          if (Array.isArray(fresh?.documents)) {
-            baseDocs = fresh.documents;
-          }
-          docsConfirmedRegsRef.current.add(targetRegistration);
+
+      let baseDocs = operator.documents || [];
+      if (supabase && targetRegistration && baseDocs.length === 0 && !docsConfirmedRegsRef.current.has(targetRegistration)) {
+        const { data: fresh } = await supabase
+          .from('operators')
+          .select('documents')
+          .eq('registration', targetRegistration)
+          .maybeSingle();
+        if (Array.isArray(fresh?.documents)) {
+          baseDocs = fresh.documents;
         }
-        onSaveOperator({ ...operator, documents: [...baseDocs, newDoc] });
+        docsConfirmedRegsRef.current.add(targetRegistration);
       }
-    };
-    reader.readAsDataURL(file);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+      onSaveOperator({ ...operator, documents: [...baseDocs, newDoc] });
+    } catch (err: any) {
+      console.error('Erro ao enviar documento:', err);
+      alert(`Erro ao anexar documento: ${err?.message || 'Falha inesperada'}`);
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
 
-  const handleDeleteDocument = (docId: string) => {
+  const handleDownloadDocument = async (doc: { name: string; url: string }) => {
+    try {
+      const resolvedUrl = await resolveDocumentDownloadUrl(supabase, doc.url);
+      const link = document.createElement('a');
+      link.href = resolvedUrl;
+      link.download = doc.name;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err) {
+      console.error('Erro ao abrir documento:', err);
+    }
+  };
+
+  const handleDeleteDocument = async (docId: string) => {
     if (window.confirm('Deseja excluir este anexo permanentemente?') && operator) {
-      onSaveOperator({ ...operator, documents: operator.documents.filter(d => d.id !== docId) });
+      const targetDoc = (operator.documents || []).find(d => d.id === docId);
+      onSaveOperator({ ...operator, documents: (operator.documents || []).filter(d => d.id !== docId) });
+      if (targetDoc?.url) {
+        await removeStorageDocumentIfApplicable(supabase, targetDoc.url);
+      }
     }
   };
 
@@ -1208,7 +1233,7 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
                           type="file"
                           ref={fileInputRef}
                           className="hidden"
-                          accept=".pdf,.doc,.docx"
+                          accept=".pdf,.doc,.docx,.webp,.jpg,.jpeg,.png"
                           onChange={handleFileUpload}
                         />
                         <button
@@ -1240,9 +1265,14 @@ const OperatorDetail: React.FC<OperatorDetailProps> = ({ operators, onUpdate, on
                           </div>
                         </div>
                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <a href={doc.url} download={doc.name} className="p-2 text-gray-400 hover:text-blue-600">
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadDocument(doc)}
+                            className="p-2 text-gray-400 hover:text-blue-600"
+                            title="Baixar / Visualizar Documento"
+                          >
                             <Download size={18} />
-                          </a>
+                          </button>
                           {userRole === Role.SUPERVISOR && (
                             <button
                               className="p-2 text-gray-400 hover:text-red-600"

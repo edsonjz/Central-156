@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { PerformanceEvaluation, EVALUATION_CRITERIA_CONFIG, Operator } from '../types';
 import { useAuth } from '../AuthContext';
+import { EVALUATION_SELECT_COLS, evaluationsByRangeCache } from '../utils';
 
 interface EvaluationDashboardProps {
     operators: Operator[];
@@ -63,15 +64,23 @@ const EvaluationDashboard: React.FC<EvaluationDashboardProps> = ({ operators }) 
     const [allEvaluations, setAllEvaluations] = useState<PerformanceEvaluation[]>([]);
     const [isLoading, setIsLoading] = useState(true);
 
-    // Carregar todas as avaliações
+    // Carregar avaliações do período filtrado (projeção explícita + limite + cache em memória)
     const loadAllEvaluations = useCallback(async () => {
         if (!supabase) return;
+
+        const cacheKey = `${startDate}|${endDate}|${selectedOperatorFilter}`;
+        const cached = evaluationsByRangeCache.get(cacheKey);
+        if (cached && Date.now() < cached.expiresAt) {
+            setAllEvaluations(cached.data);
+            setIsLoading(false);
+            return;
+        }
 
         setIsLoading(true);
         try {
             let query = supabase
                 .from('performance_evaluations')
-                .select('*')
+                .select(EVALUATION_SELECT_COLS)
                 .gte('period', startDate)
                 .lte('period', endDate);
 
@@ -79,10 +88,14 @@ const EvaluationDashboard: React.FC<EvaluationDashboardProps> = ({ operators }) 
                 query = query.eq('operator_registration', selectedOperatorFilter);
             }
 
-            const { data, error } = await query.order('period', { ascending: true });
+            const { data, error } = await query
+                .order('period', { ascending: true })
+                .limit(500);
 
             if (error) throw error;
-            setAllEvaluations(data || []);
+            const list = (data as any) || [];
+            evaluationsByRangeCache.set(cacheKey, { data: list, expiresAt: Date.now() + 120000 });
+            setAllEvaluations(list);
         } catch (err) {
             console.error('Erro ao carregar avaliações:', err);
         } finally {

@@ -4,7 +4,6 @@
 // ==============================================================================
 
 import { SupabaseClient } from '@supabase/supabase-js';
-import * as XLSX from 'xlsx';
 import {
   Operator,
   KPI,
@@ -118,6 +117,131 @@ export const invalidateMonthlyCache = (
   } else {
     notifyMonthlyKpisUpdated({ ano, mes, operadorChave });
   }
+};
+
+const scheduleDebouncedUiNotify = (detail?: { ano?: number; mes?: number; operadorChave?: string }) => {
+  if (realtimeInvalidateTimer) {
+    clearTimeout(realtimeInvalidateTimer);
+  }
+  realtimeInvalidateTimer = setTimeout(() => {
+    realtimeInvalidateTimer = null;
+    notifyMonthlyKpisUpdated(detail);
+  }, 300);
+};
+
+const upsertRecordInMemoryCaches = (record: MonthlyKpiRecord) => {
+  const compKey = getCompetenciaKey(record.ano, record.mes);
+
+  const patchList = (list: MonthlyKpiRecord[]) => {
+    const idx = list.findIndex(r => r.ano === record.ano && r.mes === record.mes && r.operador_chave === record.operador_chave);
+    const next = idx >= 0 ? list.map((item, i) => (i === idx ? record : item)) : [...list, record];
+    return next.sort((a, b) =>
+      a.mes !== b.mes ? a.mes - b.mes : a.operador_nome.localeCompare(b.operador_nome, 'pt-BR')
+    );
+  };
+
+  if (monthMemoryCache.has(compKey)) {
+    const updatedMonth = patchList(monthMemoryCache.get(compKey)!);
+    saveLocalMonthCache(record.ano, record.mes, updatedMonth);
+  }
+  if (operatorMonthMemoryCache.has(compKey)) {
+    operatorMonthMemoryCache.set(compKey, patchList(operatorMonthMemoryCache.get(compKey)!));
+  }
+  if (yearMemoryCache.has(record.ano)) {
+    yearMemoryCache.set(record.ano, patchList(yearMemoryCache.get(record.ano)!));
+  }
+  if (operatorYearMemoryCache.has(record.ano)) {
+    operatorYearMemoryCache.set(record.ano, patchList(operatorYearMemoryCache.get(record.ano)!));
+  }
+
+  for (const [k, hist] of operatorHistoryMemoryCache.entries()) {
+    const cleanMat = record.matricula ? String(record.matricula).trim() : '';
+    if (k === record.operador_chave || k.startsWith(`${record.operador_chave}::`) || (cleanMat && k.endsWith(`::${cleanMat}`))) {
+      const idx = hist.findIndex(r => r.ano === record.ano && r.mes === record.mes);
+      const nextHist = idx >= 0 ? hist.map((item, i) => (i === idx ? record : item)) : [...hist, record];
+      nextHist.sort((a, b) => (a.ano !== b.ano ? a.ano - b.ano : a.mes - b.mes));
+      operatorHistoryMemoryCache.set(k, nextHist);
+    }
+  }
+};
+
+const removeRecordFromMemoryCaches = (ano: number, mes: number, operadorChave: string, id?: string) => {
+  const compKey = getCompetenciaKey(ano, mes);
+  const matches = (r: MonthlyKpiRecord) =>
+    (id && r.id === id) || (r.ano === ano && r.mes === mes && r.operador_chave === operadorChave);
+
+  if (monthMemoryCache.has(compKey)) {
+    const updatedMonth = monthMemoryCache.get(compKey)!.filter(r => !matches(r));
+    saveLocalMonthCache(ano, mes, updatedMonth);
+  }
+  if (operatorMonthMemoryCache.has(compKey)) {
+    operatorMonthMemoryCache.set(compKey, operatorMonthMemoryCache.get(compKey)!.filter(r => !matches(r)));
+  }
+  if (yearMemoryCache.has(ano)) {
+    yearMemoryCache.set(ano, yearMemoryCache.get(ano)!.filter(r => !matches(r)));
+  }
+  if (operatorYearMemoryCache.has(ano)) {
+    operatorYearMemoryCache.set(ano, operatorYearMemoryCache.get(ano)!.filter(r => !matches(r)));
+  }
+  for (const [k, hist] of operatorHistoryMemoryCache.entries()) {
+    if (!operadorChave || k === operadorChave || k.startsWith(`${operadorChave}::`)) {
+      operatorHistoryMemoryCache.set(k, hist.filter(r => !matches(r)));
+    }
+  }
+};
+
+/**
+ * Aplica deltas incrementais recebidos via WebSocket Realtime diretamente nos caches em memória,
+ * evitando que eventos Realtime disparem recarregamentos completos (SELECT) da tabela monthly_kpis.
+ */
+export const applyRealtimeMonthlyKpiDelta = (
+  eventType: string,
+  newRecord?: Partial<MonthlyKpiRecord> | null,
+  oldRecord?: Partial<MonthlyKpiRecord> | null
+) => {
+  if ((eventType === 'INSERT' || eventType === 'UPDATE') && newRecord?.ano && newRecord?.mes && newRecord?.operador_chave) {
+    upsertRecordInMemoryCaches(newRecord as MonthlyKpiRecord);
+    scheduleDebouncedUiNotify({
+      ano: Number(newRecord.ano),
+      mes: Number(newRecord.mes),
+      operadorChave: newRecord.operador_chave
+    });
+    return;
+  }
+
+  if (eventType === 'DELETE' && oldRecord) {
+    if (oldRecord.ano && oldRecord.mes && oldRecord.operador_chave) {
+      removeRecordFromMemoryCaches(Number(oldRecord.ano), Number(oldRecord.mes), oldRecord.operador_chave, oldRecord.id);
+      scheduleDebouncedUiNotify({
+        ano: Number(oldRecord.ano),
+        mes: Number(oldRecord.mes),
+        operadorChave: oldRecord.operador_chave
+      });
+    } else if (oldRecord.id) {
+      // REPLICA IDENTITY DEFAULT envia apenas PK (id) no DELETE: remove pelo id nos caches ativos sem re-fetch se encontrado
+      let matched = false;
+      for (const [compKey, list] of monthMemoryCache.entries()) {
+        const hit = list.find(r => r.id === oldRecord.id);
+        if (hit) {
+          matched = true;
+          removeRecordFromMemoryCaches(hit.ano, hit.mes, hit.operador_chave, hit.id);
+          scheduleDebouncedUiNotify({ ano: hit.ano, mes: hit.mes, operadorChave: hit.operador_chave });
+          break;
+        }
+      }
+      if (!matched) {
+        invalidateMonthlyCache(undefined, undefined, undefined, { debounced: true });
+      }
+    }
+    return;
+  }
+
+  invalidateMonthlyCache(
+    Number(newRecord?.ano || oldRecord?.ano) || undefined,
+    Number(newRecord?.mes || oldRecord?.mes) || undefined,
+    newRecord?.operador_chave || oldRecord?.operador_chave,
+    { debounced: true }
+  );
 };
 
 // Dicionário canônico para unificar variações de escrita, logins (ex: Benjamin.Lisboa) e matrículas
@@ -679,8 +803,10 @@ export const saveSingleMonthlyKpi = async (
 
     if (!error && data) {
       tableExistsState = 'exists';
-      invalidateMonthlyCache(cleanRecord.ano, cleanRecord.mes, cleanRecord.operador_chave);
-      return { data: data as MonthlyKpiRecord, error: null };
+      const saved = data as MonthlyKpiRecord;
+      upsertRecordInMemoryCaches(saved);
+      notifyMonthlyKpisUpdated({ ano: cleanRecord.ano, mes: cleanRecord.mes, operadorChave: cleanRecord.operador_chave });
+      return { data: saved, error: null };
     }
 
     if (error && error.code !== 'PGRST205' && error.code !== '42P01') {
@@ -739,7 +865,8 @@ export const deleteMonthlyKpiRecord = async (
       .eq('operador_chave', operadorChave);
 
     if (!error) {
-      invalidateMonthlyCache(ano, mes, operadorChave);
+      removeRecordFromMemoryCaches(ano, mes, operadorChave);
+      notifyMonthlyKpisUpdated({ ano, mes, operadorChave });
       return { error: null };
     }
 
@@ -830,7 +957,21 @@ export const batchUpsertMonthKpis = async (
 
       if (!error && data) {
         tableExistsState = 'exists';
-        invalidateMonthlyCache(ano, mes);
+        const sorted = [...(data as MonthlyKpiRecord[])].sort((a, b) =>
+          a.operador_nome.localeCompare(b.operador_nome, 'pt-BR')
+        );
+        if (mode === 'replace') {
+          saveLocalMonthCache(ano, mes, sorted);
+          yearMemoryCache.delete(ano);
+          operatorYearMemoryCache.delete(ano);
+          operatorHistoryMemoryCache.clear();
+          notifyMonthlyKpisUpdated({ ano, mes });
+        } else {
+          for (const rec of sorted) {
+            upsertRecordInMemoryCaches(rec);
+          }
+          notifyMonthlyKpisUpdated({ ano, mes });
+        }
         return { count: data.length, error: null };
       }
 
@@ -1429,7 +1570,7 @@ export const parseExcelFileForPreview = async (
   fallbackMes: number
 ): Promise<{ sheets: ParsedSheetPreview[]; error: string | null }> => {
   try {
-    const buffer = await file.arrayBuffer();
+    const [XLSX, buffer] = await Promise.all([import('xlsx'), file.arrayBuffer()]);
     const workbook = XLSX.read(buffer, { type: 'array', cellDates: false, raw: true });
 
     if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
@@ -1640,7 +1781,8 @@ export const parseExcelFileForPreview = async (
 // EXPORTAÇÃO EXCEL (.XLSX) E DOWNLOAD DE PLANILHA MODELO
 // ==============================================================================
 
-export const downloadExcelTemplate = (ano: number, mes: number) => {
+export const downloadExcelTemplate = async (ano: number, mes: number) => {
+  const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
   const sampleRows = [
     {
@@ -1707,7 +1849,8 @@ export const downloadExcelTemplate = (ano: number, mes: number) => {
   XLSX.writeFile(wb, `Modelo_KPIs_Central156_${MONTHS[mes - 1]}_${ano}.xlsx`);
 };
 
-export const exportMonthToExcel = (ano: number, mes: number, records: MonthlyKpiRecord[]) => {
+export const exportMonthToExcel = async (ano: number, mes: number, records: MonthlyKpiRecord[]) => {
+  const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
 
   const rows = records.map(r => ({

@@ -34,6 +34,11 @@ import {
     Role
 } from '../types';
 import { useAuth } from '../AuthContext';
+import {
+    EVALUATION_SELECT_COLS,
+    evaluationsByOperatorCache,
+    clearEvaluationsMemoryCache
+} from '../utils';
 import EvaluationDashboard from '../components/EvaluationDashboard';
 
 interface PerformanceEvaluationPageProps {
@@ -260,26 +265,36 @@ const PerformanceEvaluationPage: React.FC<PerformanceEvaluationPageProps> = ({ o
         op.registration.includes(searchTerm)
     );
 
-    // Carregar avaliações do operador selecionado
-    const loadEvaluations = useCallback(async () => {
+    // Carregar avaliações do operador selecionado (com projeção explícita, limite e cache em memória)
+    const loadEvaluations = useCallback(async (forceRefresh = false) => {
         if (!supabase || !selectedOperator) return;
+
+        const cacheKey = String(selectedOperator.registration).trim();
+        const cached = evaluationsByOperatorCache.get(cacheKey);
+        if (!forceRefresh && cached && Date.now() < cached.expiresAt) {
+            setEvaluations(cached.data);
+            return;
+        }
 
         setIsLoading(true);
         try {
             const { data, error } = await supabase
                 .from('performance_evaluations')
-                .select('*')
+                .select(EVALUATION_SELECT_COLS)
                 .eq('operator_registration', selectedOperator.registration)
-                .order('period', { ascending: false });
+                .order('period', { ascending: false })
+                .limit(120);
 
             if (error) throw error;
-            setEvaluations(data || []);
+            const list = (data as any) || [];
+            evaluationsByOperatorCache.set(cacheKey, { data: list, expiresAt: Date.now() + 120000 });
+            setEvaluations(list);
         } catch (err) {
             console.error('Erro ao carregar avaliações:', err);
         } finally {
             setIsLoading(false);
         }
-    }, [supabase, selectedOperator]);
+    }, [supabase, selectedOperator?.registration]);
 
     useEffect(() => {
         loadEvaluations();
@@ -380,8 +395,9 @@ const PerformanceEvaluationPage: React.FC<PerformanceEvaluationPageProps> = ({ o
                 .eq('id', ev.id);
 
             if (error) throw error;
+            clearEvaluationsMemoryCache();
             alert('Avaliação excluída com sucesso!');
-            loadEvaluations();
+            loadEvaluations(true);
             setViewingEvaluation(null);
         } catch (err: any) {
             console.error('Erro ao excluir:', err);
@@ -464,9 +480,10 @@ const PerformanceEvaluationPage: React.FC<PerformanceEvaluationPageProps> = ({ o
 
             if (error) throw error;
 
+            clearEvaluationsMemoryCache();
             alert(isEditing ? 'Avaliação atualizada com sucesso!' : 'Avaliação salva com sucesso!');
             resetForm();
-            loadEvaluations();
+            loadEvaluations(true);
 
         } catch (err: any) {
             console.error('Erro ao salvar avaliação:', err);

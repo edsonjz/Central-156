@@ -72,7 +72,10 @@ const OperatorsList: React.FC<OperatorsListProps> = ({ operators, onUpdate, onSa
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth() + 1;
 
-    fetchMonthKpis(supabase, currentYear, currentMonth, { forceRefresh: kpiRefreshTick > 0 }).then(({ data }) => {
+    fetchMonthKpis(supabase, currentYear, currentMonth, {
+      isAdmin: true,
+      forceRefresh: kpiRefreshTick > 0
+    }).then(({ data }) => {
       if (cancelled || !data) return;
       const statusMap: Record<string, MonthlyOperatorStatus> = {};
       for (const rec of data) {
@@ -87,7 +90,7 @@ const OperatorsList: React.FC<OperatorsListProps> = ({ operators, onUpdate, onSa
     return () => {
       cancelled = true;
     };
-  }, [supabase, operators, kpiRefreshTick]);
+  }, [supabase, kpiRefreshTick]);
 
   const getEffectiveOperatorActive = (op: Operator): boolean => {
     const cleanReg = String(op.registration).trim();
@@ -254,7 +257,7 @@ const OperatorsList: React.FC<OperatorsListProps> = ({ operators, onUpdate, onSa
       [canonical.operador_chave]: newMonthlyStatus
     }));
 
-    const { data: monthList } = await fetchMonthKpis(supabase, currentYear, currentMonth);
+    const { data: monthList } = await fetchMonthKpis(supabase, currentYear, currentMonth, { isAdmin: true });
     const existingInMonth = (monthList || []).find(
       r => r.operador_chave === canonical.operador_chave || r.matricula === String(target.registration).trim()
     );

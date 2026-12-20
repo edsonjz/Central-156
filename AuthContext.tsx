@@ -1,10 +1,30 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 import { Role, Operator, CloudConfig, LinkType, WorkMode, OperatorClassification } from './types';
-import { generateSystemEmail, clearHydratedOperatorDocumentsCache } from './utils';
+import { generateSystemEmail, clearHydratedOperatorDocumentsCache, clearEvaluationsMemoryCache } from './utils';
 import { INITIAL_OPERATORS } from './constants';
 import { clearAllMonthlyKpiMemoryCaches } from './services/monthlyKpiService';
 import { PdiService } from './services/pdiService';
+import { clearStorageUrlCache } from './services/storageService';
+
+// Singleton global do SupabaseClient: impede criação duplicada de clientes e conexões WebSocket sob React.StrictMode
+let sharedSupabaseClient: SupabaseClient | null = null;
+const getSharedSupabaseClient = (): SupabaseClient | null => {
+  if (sharedSupabaseClient) return sharedSupabaseClient;
+  try {
+    sharedSupabaseClient = createClient(DEFAULT_CLOUD_CONFIG.url, DEFAULT_CLOUD_CONFIG.key, {
+      realtime: {
+        params: {
+          eventsPerSecond: 5
+        }
+      }
+    });
+    return sharedSupabaseClient;
+  } catch (e) {
+    console.error('Erro ao inicializar Supabase Client:', e);
+    return null;
+  }
+};
 
 // Configuração Padrão (Usa variáveis de ambiente se disponíveis, senão fallback para desenvolvimento)
 const DEFAULT_CLOUD_CONFIG: CloudConfig = {
@@ -35,20 +55,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [userRole, setUserRole] = useState<Role | null>(null);
   const [userProfile, setUserProfile] = useState<Operator | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [supabaseClient, setSupabaseClient] = useState<SupabaseClient | null>(null);
+  const [supabaseClient] = useState<SupabaseClient | null>(() => getSharedSupabaseClient());
 
   // Ref para evitar fetch duplicado de profile (getSession + onAuthStateChange ambos disparam)
   const profileFetchedForUser = useRef<string | null>(null);
-
-  // Inicializa Supabase Principal
-  useEffect(() => {
-    try {
-      const client = createClient(DEFAULT_CLOUD_CONFIG.url, DEFAULT_CLOUD_CONFIG.key);
-      setSupabaseClient(client);
-    } catch (e) {
-      console.error("Erro ao inicializar Supabase Client:", e);
-    }
-  }, []);
 
   // Monitora estado da sessão
   useEffect(() => {
@@ -58,6 +68,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearAllMonthlyKpiMemoryCaches();
       PdiService.clearMemoryCache();
       clearHydratedOperatorDocumentsCache();
+      clearEvaluationsMemoryCache();
+      clearStorageUrlCache();
     };
 
     // Verificar sessão atual (preservando referência de user se ID não mudou)
@@ -296,6 +308,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     clearAllMonthlyKpiMemoryCaches();
     PdiService.clearMemoryCache();
     clearHydratedOperatorDocumentsCache();
+    clearEvaluationsMemoryCache();
+    clearStorageUrlCache();
     await supabaseClient.auth.signOut();
     setUser(null);
     setSession(null);

@@ -21,6 +21,17 @@ const PDI_CACHE_TTL_MS = 120000; // 2 minutos em memória para evitar re-consult
 let allPdisMemoryCache: { data: PDI[]; expiresAt: number } | null = null;
 const operatorPdisMemoryCache = new Map<string, { data: { active: PDI | null; history: PDI[] }; expiresAt: number }>();
 
+const PDI_RELATIONAL_SELECT = `
+  id, operator_registration, supervisor_id, supervisor_name, titulo, tipo, dimensao_foco,
+  ciclo_dias, data_inicio, data_fim, status, progresso, diagnostico_inicial, carreira_objetivo,
+  observacoes, resultado_final, avaliacao_final_comentario, data_encerramento, created_at, updated_at,
+  objetivos:pdi_objetivos(id, pdi_id, titulo, descricao, categoria, indicador_principal, valor_atual, meta, unidade, indicador_secundario, meta_secundaria, smart_especifica, smart_mensuravel, smart_atingivel, smart_relevante, smart_temporal, peso, prazo, status, progresso, created_at),
+  acoes:pdi_acoes(id, pdi_id, objetivo_id, tipo_70_20_10, descricao, responsavel, data_inicio, data_limite, status, evidencia, comentario, comentario_operador, data_conclusao, created_at),
+  competencias:pdi_competencias(id, pdi_id, competencia, nivel_atual, nivel_desejado, gap, observacao_supervisor, acao_recomendada, data_avaliacao, created_at),
+  feedbacks:pdi_feedbacks(id, pdi_id, autor_id, supervisor_nome, tipo, pontos_positivos, pontos_atencao, orientacoes, proximos_passos, comentario_operador, data, created_at),
+  reconhecimentos:pdi_reconhecimentos(id, pdi_id, operator_registration, tipo, titulo, descricao, concedido_por, data)
+`;
+
 // Gera ID único compatível
 const generateId = () => {
   return 'pdi_' + Math.random().toString(36).substring(2, 9) + '_' + Date.now();
@@ -129,15 +140,9 @@ export class PdiService {
       try {
         const { data, error } = await supabase
           .from('pdis')
-          .select(`
-            *,
-            objetivos:pdi_objetivos(*),
-            acoes:pdi_acoes(*),
-            competencias:pdi_competencias(*),
-            feedbacks:pdi_feedbacks(*),
-            reconhecimentos:pdi_reconhecimentos(*)
-          `)
-          .order('created_at', { ascending: false });
+          .select(PDI_RELATIONAL_SELECT)
+          .order('created_at', { ascending: false })
+          .limit(200);
 
         if (!error && data) {
           cloudPdis = data.map((item: any) => {
@@ -195,16 +200,10 @@ export class PdiService {
       try {
         const { data, error } = await supabase
           .from('pdis')
-          .select(`
-            *,
-            objetivos:pdi_objetivos(*),
-            acoes:pdi_acoes(*),
-            competencias:pdi_competencias(*),
-            feedbacks:pdi_feedbacks(*),
-            reconhecimentos:pdi_reconhecimentos(*)
-          `)
+          .select(PDI_RELATIONAL_SELECT)
           .eq('operator_registration', registration)
-          .order('created_at', { ascending: false });
+          .order('created_at', { ascending: false })
+          .limit(30);
 
         if (!error && data) {
           operatorPdis = data.map((item: any) => {
@@ -421,6 +420,39 @@ export class PdiService {
 
     this.clearMemoryCache();
     return pdi;
+  }
+
+  // Responde a um feedback existente com UPDATE cirúrgico em pdi_feedbacks
+  // (Evita chamar savePdi completo com 6 UPSERTs que geravam erros de RLS para operadores)
+  static async replyToFeedback(
+    supabase: SupabaseClient | null,
+    pdiId: string,
+    feedbackId: string,
+    comentarioOperador: string
+  ): Promise<void> {
+    const list = loadFromStorage();
+    const pdi = list.find(p => p.id === pdiId);
+    if (pdi) {
+      const fb = pdi.feedbacks.find(f => f.id === feedbackId);
+      if (fb) {
+        fb.comentario_operador = comentarioOperador;
+        pdi.updated_at = new Date().toISOString();
+        saveToStorage(list);
+      }
+    }
+
+    if (supabase) {
+      try {
+        await supabase
+          .from('pdi_feedbacks')
+          .update({ comentario_operador: comentarioOperador })
+          .eq('id', feedbackId);
+      } catch (e) {
+        console.warn('[PdiService] Erro ao salvar resposta de feedback no Supabase:', e);
+      }
+    }
+
+    this.clearMemoryCache();
   }
 
   // Adiciona Reconhecimento / Conquista
